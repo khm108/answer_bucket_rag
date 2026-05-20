@@ -1,0 +1,9 @@
+datasets
+httpx
+numpy
+python-dotenv
+torch
+tqdm
+transformers
+bitsandbytes
+accelerate
