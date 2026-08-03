@@ -1,16 +1,19 @@
-from answer_bucket_rag_full.abrag.utils.text import normalize_text
+from abrag.utils.text import normalize_answer, normalize_text
 
 
 def should_merge_by_inclusion(a: str, b: str) -> bool:
     """Return True when normalized answers are equal or one includes the other."""
-    na, nb = normalize_text(a), normalize_text(b)
-    if not na or not nb:
+    normalized_a = normalize_text(a)
+    normalized_b = normalize_text(b)
+
+    if not normalized_a or not normalized_b:
         return False
-    if na == nb:
+    if normalized_a == normalized_b:
         return True
-    if min(len(na), len(nb)) < 4:
+    if min(len(normalized_a), len(normalized_b)) < 4:
         return False
-    return na in nb or nb in na
+
+    return normalized_a in normalized_b or normalized_b in normalized_a
 
 
 class UnionFind:
@@ -27,55 +30,112 @@ class UnionFind:
         return x
 
     def union(self, a: int, b: int):
-        ra, rb = self.find(a), self.find(b)
-        if ra == rb:
+        root_a = self.find(a)
+        root_b = self.find(b)
+        if root_a == root_b:
             return
-        if self.rank[ra] < self.rank[rb]:
-            self.parent[ra] = rb
-        elif self.rank[ra] > self.rank[rb]:
-            self.parent[rb] = ra
+
+        if self.rank[root_a] < self.rank[root_b]:
+            self.parent[root_a] = root_b
+        elif self.rank[root_a] > self.rank[root_b]:
+            self.parent[root_b] = root_a
         else:
-            self.parent[rb] = ra
-            self.rank[ra] += 1
+            self.parent[root_b] = root_a
+            self.rank[root_a] += 1
+
+
+def _deduplicate_preserving_order(values):
+    seen = set()
+    output = []
+    for value in values:
+        text = (value or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        output.append(text)
+    return output
 
 
 def merge_answer_buckets_by_inclusion(buckets):
-    """Merge answer buckets using normalized string inclusion."""
+    """
+    Merge answer buckets using normalized string inclusion.
+
+    Inclusion is decided from normalized strings, while the canonical answer is
+    selected from the original model-produced surface forms. This matches the
+    paper's rule of using the longest original answer in a merged bucket.
+    """
     if not buckets:
         return []
 
-    answers = [b.get("normalized_answer", "") or "" for b in buckets]
-    uf = UnionFind(len(buckets))
+    normalized_answers = [
+        bucket.get("normalized_answer", "") or "" for bucket in buckets
+    ]
 
-    for i in range(len(buckets)):
-        for j in range(i + 1, len(buckets)):
-            if should_merge_by_inclusion(answers[i], answers[j]):
-                uf.union(i, j)
+    union_find = UnionFind(len(buckets))
+    for left in range(len(buckets)):
+        for right in range(left + 1, len(buckets)):
+            if should_merge_by_inclusion(
+                normalized_answers[left],
+                normalized_answers[right],
+            ):
+                union_find.union(left, right)
 
     groups = {}
-    for i in range(len(buckets)):
-        groups.setdefault(uf.find(i), []).append(i)
+    for index in range(len(buckets)):
+        groups.setdefault(union_find.find(index), []).append(index)
 
     merged = []
-    for idxs in groups.values():
-        variants = []
-        member_set = set()
-        for k in idxs:
-            v = buckets[k].get("normalized_answer", "") or ""
-            if v:
-                variants.append(v)
-            for mi in buckets[k].get("member_indices", []) or []:
-                member_set.add(int(mi))
+    for indices in groups.values():
+        normalized_variants = []
+        raw_variants = []
+        member_indices = set()
 
-        canonical = sorted(variants, key=lambda x: (-len(x), x.lower()))[0] if variants else ""
+        for bucket_index in indices:
+            bucket = buckets[bucket_index]
+
+            normalized = bucket.get("normalized_answer", "") or ""
+            if normalized:
+                normalized_variants.append(normalized)
+
+            raw_variants.extend(bucket.get("raw_answers", []) or [])
+
+            for member_index in bucket.get("member_indices", []) or []:
+                member_indices.add(int(member_index))
+
+        normalized_variants = _deduplicate_preserving_order(
+            normalized_variants
+        )
+        raw_variants = _deduplicate_preserving_order(raw_variants)
+
+        if raw_variants:
+            # `max` retains the first encountered item when lengths tie.
+            canonical = max(raw_variants, key=lambda text: len(text.strip()))
+        elif normalized_variants:
+            canonical = max(
+                normalized_variants,
+                key=lambda text: len(text.strip()),
+            )
+        else:
+            canonical = ""
+
+        canonical_normalized = normalize_answer(canonical)
+        if not canonical_normalized and normalized_variants:
+            canonical_normalized = normalized_variants[0]
+
         merged.append(
             {
                 "canonical_answer": canonical,
-                "answer_variants": sorted(set(variants), key=lambda x: (len(x), x.lower())),
-                "normalized_answer": canonical,
-                "member_indices": sorted(member_set),
-                "size": len(member_set),
+                "answer_variants": raw_variants,
+                "normalized_variants": normalized_variants,
+                "normalized_answer": canonical_normalized,
+                "raw_answers": raw_variants,
+                "member_indices": sorted(member_indices),
+                "size": len(member_indices),
             }
         )
 
-    return sorted(merged, key=lambda b: int(b.get("size", 0)), reverse=True)
+    return sorted(
+        merged,
+        key=lambda bucket: int(bucket.get("size", 0)),
+        reverse=True,
+    )

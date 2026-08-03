@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
+
 import argparse
 import os
+import sys
+from pathlib import Path
 
 from dotenv import load_dotenv
 
-from answer_bucket_rag_full.abrag.data.io import load_existing_items, read_qa_json
-from answer_bucket_rag_full.abrag.data.search.google_cse import GoogleCSEClient
-from answer_bucket_rag_full.abrag.data.search.runner import run_search
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from abrag.data.io import load_existing_items, read_qa_json
+from abrag.data.search.google_cse import GoogleCSEClient
+from abrag.data.search.runner import run_search
 
 
 def parse_args():
@@ -37,11 +44,17 @@ def main():
     end = total if args.limit == 0 else min(total, args.start + args.limit)
     rows = rows[args.start:end]
 
-    existing_items, resume_ids = load_existing_items(args.out) if args.resume else ([], set())
+    existing_items, resume_ids = (
+        load_existing_items(args.out) if args.resume else ([], set())
+    )
+
     client = GoogleCSEClient(key=key, cx=cx)
 
     print(f"[INFO] Loaded {len(rows)} questions from total {total}")
-    print(f"[INFO] Existing output has {len(existing_items)} samples. Resume={args.resume}")
+    print(
+        f"[INFO] Existing output has {len(existing_items)} samples. "
+        f"Resume={args.resume}"
+    )
 
     processed = run_search(
         samples=rows,

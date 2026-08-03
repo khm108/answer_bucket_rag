@@ -1,13 +1,17 @@
 import re
 
-from answer_bucket_rag_full.abrag.prompts import QA_SYS, QA_USER_TMPL
-from answer_bucket_rag_full.abrag.utils.text import normalize_text
+from abrag.prompts import QA_SYS, QA_USER_TMPL
+from abrag.utils.text import normalize_text
 
 
 def extract_tagged_answer(text: str) -> str:
     """Extract final answer text from <answer> tags when present."""
-    m = re.search(r"<answer>\s*(.*?)\s*</answer>", text or "", flags=re.DOTALL | re.IGNORECASE)
-    return m.group(1).strip() if m else (text or "").strip()
+    match = re.search(
+        r"<answer>\s*(.*?)\s*</answer>",
+        text or "",
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else (text or "").strip()
 
 
 def build_final_qa_prompts(generator, questions, bucket_summaries_list):
@@ -15,22 +19,39 @@ def build_final_qa_prompts(generator, questions, bucket_summaries_list):
     prompts = []
     candidate_lists = []
 
-    for question, bucket_summaries in zip(questions, bucket_summaries_list):
-        candidates = [bs.get("answer", "") for bs in bucket_summaries if (bs.get("answer") or "").strip()]
+    for question, bucket_summaries in zip(
+        questions,
+        bucket_summaries_list,
+    ):
+        candidates = [
+            summary.get("answer", "")
+            for summary in bucket_summaries
+            if (summary.get("answer") or "").strip()
+        ]
         candidate_lists.append(candidates)
 
-        bucket_summaries = sorted(bucket_summaries, key=lambda bs: int(bs.get("bucket_size", 0)))
+        bucket_summaries = sorted(
+            bucket_summaries,
+            key=lambda summary: int(summary.get("bucket_size", 0)),
+        )
+
         evidence_groups = ""
-        for i, bs in enumerate(bucket_summaries, start=1):
+        for index, summary in enumerate(bucket_summaries, start=1):
             evidence_groups += (
-                f"[Group {i}] Answer: {bs.get('answer', '')} "
-                f"(sources={bs.get('bucket_size', 0)})\n{bs.get('summary', '')}\n\n"
+                f"[Group {index}] Answer: {summary.get('answer', '')} "
+                f"(sources={summary.get('bucket_size', 0)})\n"
+                f"{summary.get('summary', '')}\n\n"
             )
 
-        cand_block = "\n".join(f"- {c}" for c in candidates) if candidates else "(none)"
+        candidate_block = (
+            "\n".join(f"- {candidate}" for candidate in candidates)
+            if candidates
+            else "(none)"
+        )
+
         user_prompt = QA_USER_TMPL.format(
             question=question,
-            candidates=cand_block,
+            candidates=candidate_block,
             evidence_groups=evidence_groups.strip() or "(none)",
         )
         messages = [
@@ -45,16 +66,23 @@ def build_final_qa_prompts(generator, questions, bucket_summaries_list):
 def select_with_fallback(llm_answer: str, candidates: list[str]) -> str:
     """Map model output back to one of the candidates when possible."""
     tagged = extract_tagged_answer(llm_answer)
-    a = normalize_text(tagged)
-    if not a:
+    normalized_answer = normalize_text(tagged)
+    if not normalized_answer:
         return "I don't know"
 
-    for c in candidates:
-        nc = normalize_text(c)
-        if nc and (a == nc or nc in a or a in nc):
-            return c
+    for candidate in candidates:
+        normalized_candidate = normalize_text(candidate)
+        if normalized_candidate and (
+            normalized_answer == normalized_candidate
+            or normalized_candidate in normalized_answer
+            or normalized_answer in normalized_candidate
+        ):
+            return candidate
 
-    if "i dont know" in a or "i don't know" in (tagged or "").lower():
+    if (
+        "i dont know" in normalized_answer
+        or "i don't know" in (tagged or "").lower()
+    ):
         return "I don't know"
 
     return tagged.strip()

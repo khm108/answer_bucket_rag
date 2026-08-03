@@ -1,37 +1,85 @@
-from answer_bucket_rag_full.abrag.pipeline.buckets import merge_answer_buckets_by_inclusion
-from answer_bucket_rag_full.abrag.prompts import BUCKET_SYS, BUCKET_USER_TMPL
-from answer_bucket_rag_full.abrag.utils.text import build_ctx_text_from_result
+from abrag.pipeline.buckets import merge_answer_buckets_by_inclusion
+from abrag.prompts import BUCKET_SYS, BUCKET_USER_TMPL
+from abrag.utils.text import build_ctx_text_from_result
 
 
-def collect_bucket_jobs(buckets, question, raw_ctxs, max_buckets, apg_doc=""):
-    """Collect top bucket summarization jobs."""
+def _normalize_apg_docs(apg_docs=None, apg_doc=""):
+    if apg_docs is not None:
+        return [str(doc).strip() for doc in apg_docs if str(doc).strip()]
+    if apg_doc:
+        return [str(apg_doc).strip()]
+    return []
+
+
+def collect_bucket_jobs(
+    buckets,
+    question,
+    raw_ctxs,
+    max_buckets,
+    apg_docs=None,
+    apg_doc="",
+):
+    """Collect bucket summarization jobs."""
+    if max_buckets is not None and max_buckets <= 0:
+        raise ValueError("max_buckets must be positive when provided.")
+
+    apg_docs = _normalize_apg_docs(apg_docs=apg_docs, apg_doc=apg_doc)
     merged = merge_answer_buckets_by_inclusion(buckets)
-    top = sorted(merged, key=lambda b: int(b.get("size", 0)), reverse=True)[:max_buckets]
+    ranked = sorted(
+        merged,
+        key=lambda bucket: int(bucket.get("size", 0)),
+        reverse=True,
+    )
+    top_buckets = ranked if max_buckets is None else ranked[:max_buckets]
 
     jobs = []
-    for bucket in top:
+    for bucket in top_buckets:
         snippets = []
-        for idx in bucket.get("member_indices", []) or []:
-            if idx == -1 and apg_doc:
-                snippets.append(apg_doc)
-            elif 0 <= idx < len(raw_ctxs):
-                text = raw_ctxs[idx].get("snippet") or raw_ctxs[idx].get("text") or build_ctx_text_from_result(raw_ctxs[idx])
+
+        for source_index in bucket.get("member_indices", []) or []:
+            source_index = int(source_index)
+
+            if source_index < 0:
+                apg_index = -source_index - 1
+                if 0 <= apg_index < len(apg_docs):
+                    text = apg_docs[apg_index]
+                    if text:
+                        snippets.append(text)
+                continue
+
+            if 0 <= source_index < len(raw_ctxs):
+                raw_context = raw_ctxs[source_index]
+                if isinstance(raw_context, dict):
+                    text = (
+                        raw_context.get("snippet")
+                        or raw_context.get("text")
+                        or raw_context.get("context")
+                        or build_ctx_text_from_result(raw_context)
+                    )
+                else:
+                    text = str(raw_context)
+
                 if text:
                     snippets.append(str(text).strip())
 
         if not snippets:
             continue
 
+        member_indices = bucket.get("member_indices", []) or []
         jobs.append(
             {
                 "question": question,
-                "canonical": bucket.get("canonical_answer", "") or bucket.get("normalized_answer", ""),
+                "canonical": (
+                    bucket.get("canonical_answer", "")
+                    or bucket.get("normalized_answer", "")
+                ),
                 "variants": bucket.get("answer_variants", []) or [],
                 "snippets": snippets,
-                "member_indices": bucket.get("member_indices", []) or [],
-                "bucket_size": len(bucket.get("member_indices", []) or []),
+                "member_indices": member_indices,
+                "bucket_size": len(member_indices),
             }
         )
+
     return jobs
 
 
@@ -42,7 +90,7 @@ def summarize_bucket_jobs_batched(generator, jobs):
 
     prompts = []
     for job in jobs:
-        snippets_block = "\n".join(f"- {c}" for c in job["snippets"])
+        snippets_block = "\n".join(f"- {context}" for context in job["snippets"])
         user_prompt = BUCKET_USER_TMPL.format(
             question=job["question"],
             canonical_answer=job["canonical"],
@@ -54,18 +102,25 @@ def summarize_bucket_jobs_batched(generator, jobs):
         ]
         prompts.append(generator.build_prompt(messages))
 
-    outs = generator.generate_batch(prompts, max_new_tokens=256, do_sample=False)
+    outputs = generator.generate_batch(
+        prompts,
+        max_new_tokens=256,
+        do_sample=False,
+    )
 
     summaries = []
-    for job, out in zip(jobs, outs):
+    for job, output in zip(jobs, outputs):
         summaries.append(
             {
-                "summary": out.strip(),
+                "summary": output.strip(),
                 "answer": job["canonical"],
                 "answer_variants": job["variants"],
                 "bucket_size": job["bucket_size"],
                 "member_indices": job["member_indices"],
-                "snippets": job["snippets"] if generator.args.store_snippets else None,
+                "snippets": (
+                    job["snippets"] if generator.args.store_snippets else None
+                ),
             }
         )
+
     return summaries

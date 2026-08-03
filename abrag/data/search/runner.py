@@ -1,7 +1,7 @@
 import time
 from pathlib import Path
 
-from answer_bucket_rag_full.abrag.data.io import save_json, write_jsonl_item
+from abrag.data.io import save_json, write_jsonl_item
 
 
 def run_search(
@@ -21,6 +21,7 @@ def run_search(
     header = header or {}
     resume_ids = resume_ids or set()
     saved_items = list(existing_items or [])
+
     min_interval = 1.0 / max(0.1, qps)
     last_time = 0.0
     processed = 0
@@ -35,10 +36,14 @@ def run_search(
         }
         save_json(payload, out_path)
 
-    for idx, sample in enumerate(samples):
-        q = sample.get("question") or ""
-        qid = sample.get("id")
-        key_id = str(qid) if qid is not None else str(idx + start_offset)
+    for index, sample in enumerate(samples):
+        question = sample.get("question") or ""
+        question_id = sample.get("id")
+        key_id = (
+            str(question_id)
+            if question_id is not None
+            else str(index + start_offset)
+        )
 
         if key_id in resume_ids:
             continue
@@ -49,9 +54,9 @@ def run_search(
         last_time = time.time()
 
         obj = dict(sample)
-        obj["_idx"] = idx + start_offset
+        obj["_idx"] = index + start_offset
         obj["search_k"] = k
-        obj["search_results"] = client.search(q, k=k)
+        obj["search_results"] = client.search(question, k=k)
 
         if out_path.suffix.lower() == ".jsonl":
             write_jsonl_item(out_path, obj)
@@ -61,7 +66,11 @@ def run_search(
         processed += 1
         if processed % 10 == 0:
             print(f"[PROG] processed={processed}/{len(samples)}")
-        if out_path.suffix.lower() != ".jsonl" and processed % flush_every == 0:
+
+        if (
+            out_path.suffix.lower() != ".jsonl"
+            and processed % flush_every == 0
+        ):
             flush_json()
 
     if out_path.suffix.lower() != ".jsonl":
